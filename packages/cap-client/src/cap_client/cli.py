@@ -14,11 +14,11 @@ import argparse
 import sys
 import time
 
-from . import __version__
+from . import __version__, cellsets, currency
 from .datasets import DEFAULT_LIMIT, consortium_tags, resolve_consortium, search_datasets
 from .datasets import FIELDS as DATASET_FIELDS
 from .degs import ROW_FIELDS as DEG_FIELDS
-from .degs import SORT_KEYS, fetch_degs
+from .degs import SORT_KEYS, fetch_cellset_degs, fetch_degs
 from .downloads import download_urls, resolve_h5ad_url
 from .errors import CapError
 from .expression import PER_CELL_FIELDS, detect_embedding, fetch_expression, obs_columns
@@ -28,8 +28,8 @@ from .feedback import summarise as summarise_feedback
 from .labelsets import fetch_labelsets, select_labelset, summarise
 from .output import emit_json, write_csv
 from .session import create_session
-from .targets import parse_target
-from .transport import GraphQLClient
+from .targets import dataset_page_url, parse_target
+from .transport import GraphQLClient, fetch_page
 
 
 def _log(msg: str) -> None:
@@ -131,18 +131,95 @@ def cmd_labelsets(args, labelsets=None) -> int:
 
 # --- cap degs --------------------------------------------------------------
 
+def _check_cell_set_args(args) -> None:
+    if not (args.cells or args.where):
+        raise CapError("--bg-cells / --bg-where need a foreground: --cells and/or --where.")
+    clash = [f for f, v in (("--only", args.only), ("--vs", args.vs),
+                            ("--on-demand never", args.on_demand == "never")) if v]
+    if clash:
+        raise CapError(f"{', '.join(clash)} cannot be combined with cell sets "
+                       "(--cells/--where/--bg-cells/--bg-where).")
+    for spec in (args.where or []) + (args.bg_where or []):
+        cellsets.parse_where(spec)
+
+
+def _currency_gate(client, args, dataset_id, page, *, cell_sets) -> dict | None:
+    """Check the dataset is current before any on-demand work.
+
+    A superseded dataset still answers precomputed DE but not on-demand, so:
+    anything that is on-demand by construction fails here, naming the current
+    version; `--on-demand auto` is narrowed to precomputed with a warning.
+    Returns the status when the dataset is superseded, else None.
+    """
+    if not (cell_sets or args.vs or args.on_demand != "never"):
+        return None
+    try:
+        status = currency.check_current(client, dataset_id, currency.page_title(page))
+    except CapError as e:
+        _log(f"warning: could not check whether dataset {dataset_id} is current ({e}); "
+             "carrying on")
+        return None
+    if status["current"]:
+        return None
+    msg = currency.superseded_message(dataset_id, status)
+    if cell_sets or args.vs or args.on_demand == "only":
+        raise CapError(msg + " Rerun against the current version.")
+    _log(f"warning: {msg}\n  Falling back to precomputed DE only (--on-demand never).")
+    args.on_demand = "never"
+    return status
+
+
+def _degs_cell_sets(args, client, dataset_id, labelsets) -> dict:
+    """`cap degs` with --cells / --where: one comparison between cell sets."""
+    specs = (args.where or []) + (args.bg_where or [])
+    filtered = cellsets.where_labelsets(labelsets, specs)
+    # A session needs at least one labelset, even when the sets come only from files.
+    register = filtered or [select_labelset(labelsets, args.labelset)]
+    session_id, cell_count = create_session(client, dataset_id, register)
+    _log(f"Dataset {dataset_id}, cell-set DE, {cell_count} cells")
+
+    vectors = None
+    if specs:
+        embedding = args.embedding
+        if embedding == "auto":
+            embedding, _cols = detect_embedding(client, dataset_id, session_id,
+                                                register[0]["name"])
+            _log(f"  embedding: {embedding} (auto-detected)")
+        vectors = cellsets.LabelVectors(client, dataset_id, session_id, embedding,
+                                        cell_count, log=_log)
+
+    fg = cellsets.resolve(labelsets, args.where, args.cells, vectors)
+    bg = (cellsets.resolve(labelsets, args.bg_where, args.bg_cells, vectors)
+          if (args.bg_where or args.bg_cells) else None)
+    return fetch_cellset_degs(client, dataset_id, session_id, fg, bg, limit=args.limit,
+                              max_pvalue=args.max_pvalue, sort_by=args.sort_by,
+                              seed=args.seed, log=_log)
+
+
 def cmd_degs(args) -> int:
     project_id, dataset_id = parse_target(args.target)
-    labelsets = fetch_labelsets(project_id, dataset_id)
+    # One page fetch serves both the labelsets and the dataset name.
+    page = fetch_page(dataset_page_url(project_id, dataset_id))
+    labelsets = fetch_labelsets(project_id, dataset_id, fetch_page=lambda _url: page)
     if args.list_labelsets:
         return cmd_labelsets(args, labelsets)
-    chosen = select_labelset(labelsets, args.labelset)
-    _log(f'Dataset {dataset_id}, labelset "{chosen["name"]}" ({chosen["id"]}), '
-         f'{len(chosen["labels"])} labels')
-
-    result = fetch_degs(_client(args), dataset_id, chosen, only=args.only, vs=args.vs,
-                        limit=args.limit, max_pvalue=args.max_pvalue, sort_by=args.sort_by,
-                        seed=args.seed, on_demand=args.on_demand, log=_log)
+    cell_sets = bool(args.cells or args.where or args.bg_cells or args.bg_where)
+    if cell_sets:
+        _check_cell_set_args(args)
+    client = _client(args)
+    stale = _currency_gate(client, args, dataset_id, page, cell_sets=cell_sets)
+    if cell_sets:
+        result = _degs_cell_sets(args, client, dataset_id, labelsets)
+    else:
+        chosen = select_labelset(labelsets, args.labelset)
+        _log(f'Dataset {dataset_id}, labelset "{chosen["name"]}" ({chosen["id"]}), '
+             f'{len(chosen["labels"])} labels')
+        result = fetch_degs(client, dataset_id, chosen, only=args.only, vs=args.vs,
+                            limit=args.limit, max_pvalue=args.max_pvalue,
+                            sort_by=args.sort_by, seed=args.seed,
+                            on_demand=args.on_demand, log=_log)
+        if stale:
+            result["superseded_by"] = stale["superseded_by"]
 
     if args.csv:
         write_csv(args.csv, DEG_FIELDS, result["rows"])
@@ -361,6 +438,23 @@ def build_parser() -> argparse.ArgumentParser:
                    help="On-demand DE for cell types with no precomputed DE. auto "
                         "(default): fall back per missing label. only: skip the "
                         "precomputed path. never: precomputed only.")
+    g = p.add_argument_group(
+        "cell sets", "Compare arbitrary sets of cells instead of the labels of one "
+        "labelset. Everything given for one side is intersected. With no background "
+        "the foreground is compared against all other cells. Always on-demand.")
+    g.add_argument("--cells", metavar="FILE",
+                   help="Foreground obs ids: one per line, or a CSV/TSV with an obs_id "
+                        "column (as `cap expression --per-cell` writes).")
+    g.add_argument("--where", action="append", metavar="LABELSET=LABEL",
+                   help="Foreground filter, e.g. 'tissue=hippocampal formation'. "
+                        "Repeatable; filters intersect.")
+    g.add_argument("--bg-cells", metavar="FILE", help="Background obs ids, as --cells.")
+    g.add_argument("--bg-where", action="append", metavar="LABELSET=LABEL",
+                   help="Background filter, as --where. Foreground cells are dropped "
+                        "from the background.")
+    g.add_argument("--embedding", default="auto",
+                   help="Embedding used to read per-cell labels for --where (default: "
+                        "auto-detect). Bare name, e.g. 'umap'.")
     p.add_argument("--csv", metavar="FILE", help="Also write the rows as CSV")
     p.set_defaults(func=cmd_degs)
 

@@ -1,12 +1,13 @@
 ---
 name: cap-degs
-description: Pull CAP-computed differential expression (marker genes with logFC, score, p-value) per cell type from a celltype.info dataset, via CAP's public GraphQL endpoint. No browser, no authentication, and no h5ad download — the DE is computed server-side and fetched as JSON. Use when you need marker-gene evidence for the cell types in a CAP-hosted atlas.
+description: Pull CAP-computed differential expression (marker genes with logFC, score, p-value) per cell type from a celltype.info dataset, or between arbitrary sets of cells (a cell type within one tissue, against a region-matched background, a lasso selection), via CAP's public GraphQL endpoint. No browser, no authentication, and no h5ad download — the DE is computed server-side and fetched as JSON. Use when you need marker-gene evidence for the cell types in a CAP-hosted atlas.
 ---
 
 # cap-degs
 
 Fetch the differential expression CAP has computed for each cell type in a
-labelset, or have it computed on demand. Seconds, not a 476 MB download.
+labelset, or have it computed on demand — including between arbitrary cell sets.
+Seconds, not a 476 MB download.
 
 ## When to invoke
 
@@ -14,6 +15,8 @@ labelset, or have it computed on demand. Seconds, not a 476 MB download.
 - "what genes distinguish \<cell type\> in \<celltype.info URL\>"
 - "pull differential expression from CAP for \<atlas\>"
 - gathering marker-gene evidence for a CAS build from a CAP-hosted atlas
+- "compare \<cell type\> in \<tissue A\> with the same cell type in \<tissue B\>"
+- "\<cell type\> against the other cells from the same dissection"
 
 **Not** for per-cell annotations (cell type assignments, ontology term ids,
 curator rationale) — those live in the h5ad `obs` table; use `remote-h5ad-obs`, in the
@@ -24,7 +27,7 @@ it is ambiguous; use `cap-gene-expression`.
 ## Command
 
 ```sh
-uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.4.0#subdirectory=packages/cap-client" \
+uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.5.0#subdirectory=packages/cap-client" \
     cap degs <cap-dataset-url> [options]
 ```
 
@@ -32,16 +35,28 @@ Define it once per shell as a **function**, not a variable — `CAP="uvx …"; $
 does not work in zsh, because the string is not re-split into words:
 
 ```sh
-cap() { uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.4.0#subdirectory=packages/cap-client" cap "$@"; }
+cap() { uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.5.0#subdirectory=packages/cap-client" cap "$@"; }
 ```
 
 
 Needs `uv` and, on first run, network access to GitHub. Expects `cap-client`
-0.4.0 or later (`cap --version`).
+0.5.0 or later (`cap --version`).
 
 The full dataset URL is required (not a bare id): the labelset structure is read
 from the dataset page. `cap-datasets` finds one if you have a name rather than a URL. Start with `cap labelsets <url>` when unsure which
 annotation level you want.
+
+**Use the current version of the dataset.** When an atlas is re-published, CAP
+gives it a new project and dataset id. The old page still loads and its
+precomputed DE still answers, but on-demand DE fails on it — so `--vs`, cell
+sets and most cell types of a large labelset are unavailable. A URL from a paper,
+an old report or an earlier session may well be an old version. `cap degs` checks
+the catalogue before any on-demand work: on a superseded dataset, `--vs`, cell
+sets and `--on-demand only` stop with the URL of the current version, and the
+default `--on-demand auto` drops to precomputed only, with `superseded_by` in the
+output. Rerun against the URL it gives rather than accepting the reduced result.
+(Example: HGCA `project/1030/dataset/3400` is superseded by
+`project/1070/dataset/3548`.)
 
 **Options that change the answer, not just the volume:**
 
@@ -61,6 +76,54 @@ annotation level you want.
   uses — changing it changes the results), `--delay SECONDS` (0.5).
 - `--csv FILE` — also write the rows as CSV, for the record.
 
+A labelset with a single label (e.g. `class` on a one-class dataset) has nothing
+in the dataset to compare against, and `cap degs` says so rather than passing on
+CAP's misleading `Cannot return null for non-nullable field` error. Use a finer
+labelset, or compare slices of it as cell sets (`--where tissue=A --bg-where
+tissue=B`). CAP computes DE within one dataset only: "against the rest of the
+atlas" is not possible when the atlas is split across datasets, as WMB is.
+
+## Cell sets: DE between arbitrary groups of cells
+
+Instead of the labels of one labelset, give a foreground and optionally a
+background as cell sets:
+
+- `--where LABELSET=LABEL` / `--bg-where LABELSET=LABEL` — repeatable filters on
+  any labelset, including metadata ones like `tissue` or `donor_id`.
+- `--cells FILE` / `--bg-cells FILE` — obs ids, one per line, or a CSV/TSV with
+  an `obs_id` column. These are CAP's **integer** obs ids (row positions), the
+  same ones `cap expression --per-cell` writes — not barcodes.
+
+Everything given for one side is **intersected**. With no background the
+foreground is compared against all other cells. Cells in both sets are dropped
+from the background, so "this cluster vs the rest of its dissection" is just:
+
+```sh
+# a cluster in one dissection vs the same cluster in another
+cap degs <url> --where "cluster=0497 HPF CR Glut_1" --where "tissue=hippocampal formation" \
+               --bg-where "cluster=0497 HPF CR Glut_1" --bg-where "tissue=striatum"
+# a cluster vs other cells from its own dissection
+cap degs <url> --where "cluster=0497 HPF CR Glut_1" --where "tissue=hippocampal formation" \
+               --bg-where "tissue=hippocampal formation"
+```
+
+Always on-demand, so `--only`, `--vs` and `--on-demand never` do not combine with
+it. Cost: one embedding call per filtered labelset, then three DE calls in total.
+Run both directions for a tissue split, as with `--vs`.
+
+**Tissue-split DE often detects contamination, not regional subtypes.** The
+hippocampal-vs-striatal split above returns mostly the *surrounding tissue's*
+genes — Slc17a7, Ddn, Cck on the hippocampal side — which is what ambient RNA or
+doublets look like. Before reporting a regional subtype, check whether the genes
+are markers of the neighbouring cell types in that dissection; if they are, say
+that the split is probably contamination.
+
+**Do not try to intersect with CAP's own label selections.** Two labels in one
+CAP selection give the **union** of their cells, not the intersection — and the
+website's tissue picker probably behaves the same way. That is why `--where` is
+resolved to obs ids client-side. Going via ids is exact: the obs ids of every cell
+in a label give the same selection as the label itself.
+
 ## Output
 
 JSON on stdout; progress on stderr. One row per (cell type, gene):
@@ -74,6 +137,14 @@ JSON on stdout; progress on stderr. One row per (cell type, gene):
 `method` records which path produced the row; `compared_to` records the
 comparator. Also in the payload: `fellback` (labels that had no precomputed DE)
 and `missing` (labels that produced nothing, with the server's reason).
+`cell_types_requested` and `cell_types_done` are **counts**, while `fellback` and
+`missing` are **lists** of `{cell_type, n_cells[, error]}`. `mode` is `labelset`
+or `cell-set`; in cell-set mode `labelset` is null, `cell_type` on each row is the
+foreground's description (e.g. `cluster=X & tissue=Y`), and `foreground`,
+`background` and `n_removed_from_background` describe the sets.
+
+The full shape, with what each field does and does not mean, is declared in
+[schemas/cap-degs-output.schema.json](schemas/cap-degs-output.schema.json).
 
 **Never rank or threshold logFC across `method` values.** On-demand reports up to
 ~30 where precomputed tops out near 9. Filter on `method` first.
@@ -146,14 +217,19 @@ macrophage labels in that atlas.
 
 ## Known limitations
 
-**Small populations have no precomputed DE.** CAP's precomputed labelset DE omits
-the smallest cell types and the server raises rather than returning an empty
-list (`ParquetService.setup_gene_list() missing 1 required positional argument`).
-CAP's own heatmap omits the same groups. The cutoff is proportional, and on a
-large atlas it is aggressive: on the HGCA gut atlas (94 cell types, 1.5M cells)
-only the 10 largest populations had precomputed DE.
+**Precomputed DE covers only the 10 largest labels of a labelset.** For every
+other label the server raises rather than returning an empty list
+(`ParquetService.setup_gene_list() missing 1 required positional argument`).
+CAP's own heatmap omits the same groups. It is a flat 10, not a proportion:
+across all 16 WMB datasets (project 803), class had 26/26 labels covered,
+subclass 121/334, supertype 152/1,195 and cluster 160/5,313 (full class coverage
+just reflects no class labelset there having more than 10 labels). The HGCA gut
+atlas had 10/94.
 
 `--on-demand auto` handles this; the result reports which labels took that path.
+Budget for it: each fallback costs three requests, so on-demand DE for every WMB
+cluster would be about 15,000 requests. Pull subclass level in bulk, and compute
+clusters on demand only for the ones you need (`--only`).
 Very small populations can still fail entirely — check `missing`. On the gut atlas
 Eosinophils (16 cells) and Interstitial Cells of Cajal (13 cells) are the ones to
 watch.
@@ -171,6 +247,13 @@ session creation fails; report that rather than attempting auth.
 
 ## When it breaks
 
+`CustomDiff: 'NoneType' object has no attribute 'n_rows'` means CAP will not
+compute on demand for that dataset. The usual cause is a superseded version
+(above), which `cap degs` normally catches first; if the catalogue check could
+not run, find the current version with `cap datasets --name "<dataset name>"`.
+If the dataset is current and it still fails, report it, and fall back to
+precomputed DE (`--on-demand never`) where that covers the labels you need.
+
 `QUERY_NOT_IN_SAFELIST` means CAP redeployed and the persisted query bodies no
 longer match. Regenerate them:
 
@@ -186,6 +269,12 @@ devtools (Network → graphql → request payload). Either way the fix is a chan
 dumps an input shape — introspection is enabled — rather than guessing.
 
 ## Verified against
+
+Most of the checks below were made against dataset versions since superseded
+(3016 by `project/1089/dataset/3606`, 3400 by `project/1070/dataset/3548`); the
+findings stand, but rerun on the current version before quoting numbers. On 3546
+(HGCA epithelial, current) Paneth Cells on demand returns DEFA5, DEFA6, REG3A,
+ITLN2; the live tests run against 3548.
 
 - `project/934/dataset/3016` (Human Adipose Tissue Atlas v1.0, Lymphoid cells):
   10/13 cell types, 2000 rows at `--limit 200`, ~8 s. B cells → PAX5, NIBAN3,
@@ -203,5 +292,11 @@ dumps an input shape — introspection is enabled — rather than guessing.
   DES, CHRM3, TACR2, GREM1/2 and no pericyte genes. The shared contractile module
   (MYH11, MYOCD, ACTA2, TAGLN) cancels out and appears on neither side — expected,
   and the reason the flag exists.
+- Cell sets: `project/803/dataset/2363`, cluster 0497 HPF CR Glut_1 in
+  hippocampal formation (1,450 cells) vs striatum (323 cells), matching the
+  counts found by hand in
+  [cap_skills#11](https://github.com/Cellular-Semantics/cap_skills/issues/11). Hippocampal side: Pmepa1, Slc17a7, Fibin, Cck,
+  Ddn — surrounding-tissue genes, as warned above. Covered by a live test.
+- `--labelset class` on 2363 (one class) gives the plain single-label error.
 - Tuft Progenitors vs Tuft Cells returns the proliferation programme (ASPM, AURKB,
   BIRC5 …), covered by a live test in `packages/cap-client/tests/test_live.py`.

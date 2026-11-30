@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Cellular-Semantics/cap_skills/plugins/cap-tools/skills/cap-degs/schemas/cap-degs-output.schema.json",
+  "title": "cap degs output",
+  "description": "The JSON `cap degs` writes to stdout (cap-client >= 0.5.0). One document per run. Two modes: `labelset` (one DE list per label of a labelset) and `cell-set` (one DE list for an arbitrary foreground cell set). The `rows` array has the same shape in both. Progress and warnings go to stderr and are not part of this document.",
+  "type": "object",
+  "required": ["dataset_id", "mode", "labelset", "labelset_id", "compared_to", "sort_by",
+               "max_pvalue", "limit", "seed", "cell_types_requested", "cell_types_done",
+               "n_rows", "fellback", "missing", "rows"],
+  "properties": {
+    "dataset_id": {
+      "type": "string",
+      "description": "CAP dataset id, the number after /dataset/ in the celltype.info URL. A string, not an integer."
+    },
+    "mode": {
+      "enum": ["labelset", "cell-set"],
+      "description": "`labelset`: DE was asked for each label of one labelset. `cell-set`: DE for one set of cells built from --cells/--where, against --bg-cells/--bg-where or all other cells."
+    },
+    "labelset": {
+      "type": ["string", "null"],
+      "description": "Name of the labelset whose labels were compared. Null in cell-set mode, where the groups are not labels of one labelset."
+    },
+    "labelset_id": {
+      "type": ["string", "null"],
+      "description": "CAP's id for that labelset, as a string. Null in cell-set mode."
+    },
+    "compared_to": {
+      "type": "string",
+      "description": "The comparator for every row: `all other cells`, the --vs label name, or in cell-set mode the background's description. Repeated on each row."
+    },
+    "sort_by": {
+      "enum": ["log_fold_change", "score", "p_value"],
+      "description": "Ranking CAP applied before truncating to `limit`. Changes which genes appear, not just their order."
+    },
+    "max_pvalue": {
+      "type": "number",
+      "description": "p-value cutoff applied server-side. Genes above it are absent, not marked."
+    },
+    "limit": {
+      "type": "integer",
+      "description": "Maximum genes returned per cell type (or per cell set). A gene's absence from `rows` does not mean it is not expressed."
+    },
+    "seed": {
+      "type": "integer",
+      "description": "Random seed for CAP's downsampling. 42 matches the web UI. A different seed gives different numbers."
+    },
+    "cell_types_requested": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "COUNT of labels DE was asked for (after --only). Always 1 in cell-set mode. A number, not a list."
+    },
+    "cell_types_done": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "COUNT of those that produced a DE list, by either method. `cell_types_requested - cell_types_done` equals the length of `missing`. A number, not a list."
+    },
+    "n_rows": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Length of `rows`."
+    },
+    "fellback": {
+      "type": "array",
+      "description": "LIST of labels that had no precomputed DE and were computed on demand instead. Their rows have method `on-demand`, on a different logFC scale. Empty when no precomputed attempt was made (--on-demand only, --vs, cell-set mode).",
+      "items": {
+        "type": "object",
+        "required": ["cell_type", "n_cells"],
+        "additionalProperties": false,
+        "properties": {
+          "cell_type": {"type": "string", "description": "Label name."},
+          "n_cells": {"type": "integer", "description": "Cells carrying the label, from the labelset."}
+        }
+      }
+    },
+    "missing": {
+      "type": "array",
+      "description": "LIST of labels that produced no DE at all, with the server's reason. These have no rows.",
+      "items": {
+        "type": "object",
+        "required": ["cell_type", "n_cells", "error"],
+        "additionalProperties": false,
+        "properties": {
+          "cell_type": {"type": "string", "description": "Label name."},
+          "n_cells": {"type": "integer", "description": "Cells carrying the label."},
+          "error": {"type": ["string", "null"], "description": "CAP's error message, truncated. Null only if the precomputed path failed without a message and on-demand was disabled."}
+        }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "description": "One row per (cell type, gene). Never rank or threshold logFC across rows with different `method` values.",
+      "items": {"$ref": "#/$defs/row"}
+    },
+    "csv": {
+      "type": "string",
+      "description": "Path the rows were also written to, present only when --csv was given."
+    },
+    "superseded_by": {
+      "type": "array",
+      "description": "Present only when the dataset is no longer in CAP's current catalogue, so --on-demand auto was narrowed to precomputed DE. Lists the catalogue datasets with exactly the same name, newest first, which are the likely current versions; may be empty. Labels that needed on-demand DE appear in `missing`.",
+      "items": {
+        "type": "object",
+        "required": ["dataset_id", "url", "created_at"],
+        "additionalProperties": false,
+        "properties": {
+          "dataset_id": {"type": "string", "description": "CAP dataset id of the newer version."},
+          "url": {"type": "string", "description": "Its celltype.info dataset URL, usable as the `cap degs` target."},
+          "created_at": {"type": ["string", "null"], "description": "Its project's creation timestamp (ISO 8601), as CAP reports it."}
+        }
+      }
+    },
+    "foreground": {
+      "$ref": "#/$defs/cellSet",
+      "description": "Cell-set mode only: the foreground cell set."
+    },
+    "background": {
+      "oneOf": [{"$ref": "#/$defs/cellSet"}, {"type": "null"}],
+      "description": "Cell-set mode only: the background after foreground cells were removed from it, or null when the comparator is all other cells."
+    },
+    "n_removed_from_background": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Cell-set mode only: cells in both sets, dropped from the background (never from the foreground) before DE."
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"mode": {"const": "cell-set"}}},
+      "then": {
+        "required": ["foreground", "background", "n_removed_from_background"],
+        "properties": {"labelset": {"type": "null"}, "labelset_id": {"type": "null"}}
+      },
+      "else": {
+        "not": {"anyOf": [{"required": ["foreground"]}, {"required": ["background"]},
+                          {"required": ["n_removed_from_background"]}]},
+        "properties": {"labelset": {"type": "string"}, "labelset_id": {"type": "string"}}
+      }
+    }
+  ],
+  "$defs": {
+    "row": {
+      "type": "object",
+      "required": ["cell_type", "n_cells", "gene", "logFC", "score", "pValue", "method",
+                   "compared_to"],
+      "additionalProperties": false,
+      "properties": {
+        "cell_type": {
+          "type": "string",
+          "description": "Label name in labelset mode. In cell-set mode, the foreground's description (e.g. `cluster=X & tissue=Y`), not a label and not an ontology term."
+        },
+        "n_cells": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Cells in the foreground group: the label's count, or the size of the foreground cell set. Not the number of cells CAP used after downsampling."
+        },
+        "gene": {
+          "type": "string",
+          "description": "Gene identifier exactly as in the dataset's var index: usually a symbol, sometimes an Ensembl id. Not normalised, not checked against HGNC/MGI, species not stated."
+        },
+        "logFC": {
+          "type": "number",
+          "description": "Log fold change of the foreground over the comparator. Scale depends on `method`: precomputed tops out near 9, on-demand near 30. Values near 26-30 are usually unstable low-expression genes."
+        },
+        "score": {
+          "type": "number",
+          "description": "CAP's DE test statistic. Favours abundant genes; compare with logFC rather than replacing it."
+        },
+        "pValue": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1,
+          "description": "p-value from CAP's test. Often exactly 0.0 for strong markers (underflow), so not useful for ranking among them."
+        },
+        "method": {
+          "enum": ["precomputed", "on-demand"],
+          "description": "Which CAP path produced the row. The two put logFC on different scales."
+        },
+        "compared_to": {
+          "type": "string",
+          "description": "The comparator, as in the top-level field."
+        }
+      }
+    },
+    "cellSet": {
+      "type": "object",
+      "required": ["description", "n_cells", "where", "cells_file"],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string",
+          "description": "Human-readable definition: the criteria joined by ` & `, e.g. `cells from lasso.txt & tissue=striatum`."
+        },
+        "n_cells": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Distinct obs ids in the set, as sent to CAP."
+        },
+        "where": {
+          "type": "array",
+          "items": {"type": "string"},
+          "description": "The LABELSET=LABEL filters, as given. All of them were intersected."
+        },
+        "cells_file": {
+          "type": ["string", "null"],
+          "description": "Path of the obs-id file, as given, or null if none. The ids in it are CAP integer obs ids (row positions), not barcodes."
+        }
+      }
+    }
+  }
+}

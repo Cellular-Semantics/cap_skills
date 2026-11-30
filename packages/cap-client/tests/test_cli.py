@@ -12,6 +12,7 @@ from cap_client import cli
 from conftest import LABELSETS
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures"
+PAGE = "<html><head><title>Human Gut Cell Atlas (HGCA) v1 - All Cells | CAP</title></head></html>"
 
 
 @pytest.fixture
@@ -19,10 +20,15 @@ def stub(monkeypatch):
     """Serve labelsets from the fixture and route every GraphQL call to a fake."""
     import copy
 
-    def install(handlers):
+    def install(handlers, page=PAGE):
         monkeypatch.setattr(cli, "fetch_labelsets",
-                            lambda p, d: copy.deepcopy(LABELSETS))
+                            lambda p, d, **kw: copy.deepcopy(LABELSETS))
+        monkeypatch.setattr(cli, "fetch_page", lambda url: page)
+        from test_datasets import HIT
+
         from conftest import FakeClient
+        # By default the target dataset (3400) is in the catalogue, i.e. current.
+        handlers = {"SearchDatasets": {"data": {"results": [HIT]}}, **handlers}
         client = FakeClient(handlers)
         monkeypatch.setattr(cli, "GraphQLClient", lambda **kw: client)
         return client
@@ -195,3 +201,140 @@ def test_version(capsys):
         cli.main(["--version"])
     assert e.value.code == 0
     assert __version__ in capsys.readouterr().out
+
+
+# --- cap degs with cell sets -----------------------------------------------
+
+def cellset_handlers():
+    """153 cells, matching the fixture's label counts. Cell type: 0-99 Tuft Cells,
+    100-149 Tuft Progenitors, 150-152 Rare Cells. Tissue: 0-89 small intestine,
+    90-149 colon, 150-152 unlabelled."""
+    from conftest import SESSION_OK, de_payload, gene
+    obs = list(range(153))
+    vectors = {"hgca_celltype_v1": ["1"] * 100 + ["2"] * 50 + ["3"] * 3,
+               "tissue": ["10"] * 90 + ["11"] * 60 + [None] * 3}
+
+    def embedding(v):
+        opts = v["options"]
+        if opts["embedding"] == "__cap_probe__":
+            return OBS_PROBE_ERROR
+        name = opts["labelsets"]
+        return {"data": {"datasetSession": {"embeddingData": {
+            "obsIds": obs, "annotations": [{"name": name, "labelIds": vectors[name]}]}}}}
+
+    def key_for(v):
+        ids = v["options"]["selection"][0]["obsIdsSelection"]["obsIds"]
+        return {"data": {"datasetSession": {"id": "s",
+                "singleSelectionKey": f"key-{len(ids)}-{ids[0]}"}}}
+
+    return {"CreateDatasetSession": SESSION_OK, "EmbeddingData": embedding,
+            "Selection": key_for,
+            "CustomDiff": {"data": {"datasetSession": {"id": "s",
+                           "differentialExpressions": "diff"}}},
+            "DEGenes": lambda v: de_payload([gene("Slc17a7", 4.2, 30.0)])}
+
+
+def test_degs_cell_sets_json_golden(capsys, stub):
+    client = stub(cellset_handlers())
+    out = run(capsys, ["degs", TARGET,
+                       "--where", "hgca_celltype_v1=Tuft Cells", "--where", "tissue=colon",
+                       "--bg-where", "tissue=colon"])
+    result = json.loads(out.out)
+    golden("degs_cellset.json", result)
+    # Tuft Cells & colon = 90..99; colon minus those = 100..149.
+    custom, = [v for op, v in client.calls if op == "CustomDiff"]
+    assert custom["options"] == {"currentSelectionKey": "key-10-90",
+                                 "backgroundSelectionsKey": "key-50-100",
+                                 "downsamplingAllowed": True, "randomSeed": 42}
+    session, = [v for op, v in client.calls if op == "CreateDatasetSession"]
+    registered = session["data"]["dataset"]["labelsets"]
+    assert [ls["name"] for ls in registered] == ["hgca_celltype_v1", "tissue"]
+    assert "10 cells in both sets were dropped" in out.err
+
+
+def test_degs_cells_file_only_skips_label_vectors(capsys, stub, tmp_path):
+    client = stub(cellset_handlers())
+    f = tmp_path / "lasso.txt"
+    f.write_text("3\n1\n2\n")
+    out = run(capsys, ["degs", TARGET, "--cells", str(f)])
+    result = json.loads(out.out)
+    assert result["foreground"] == {"description": "cells from lasso.txt", "n_cells": 3,
+                                    "where": [], "cells_file": str(f)}
+    assert result["compared_to"] == "all other cells"
+    assert "EmbeddingData" not in client.ops()
+
+
+@pytest.mark.parametrize("argv, message", [
+    (["--bg-where", "tissue=colon"], "need a foreground"),
+    (["--where", "tissue=colon", "--vs", "Tuft Cells"], "--vs cannot be combined"),
+    (["--where", "tissue=colon", "--only", "Tuft Cells"], "--only cannot be combined"),
+    (["--where", "tissue=colon", "--on-demand", "never"], "--on-demand never cannot"),
+    (["--where", "tissue"], "LABELSET=LABEL"),
+])
+def test_degs_cell_set_argument_errors(capsys, stub, argv, message):
+    stub(cellset_handlers())
+    assert cli.main(["degs", TARGET, *argv]) == 1
+    assert message in capsys.readouterr().err
+
+
+# --- superseded datasets ---------------------------------------------------
+
+def newer_version():
+    from test_datasets import HIT
+    return {**HIT, "id": 3548, "project": {**HIT["project"], "id": 1070,
+                                           "createdAt": "2026-10-16T00:00:00.000Z"}}
+
+
+def superseded(handlers):
+    """The catalogue holds a same-named newer version, and not 3400."""
+    other = {**newer_version(), "id": 3546, "name": "Human Gut Cell Atlas (HGCA) v1 - Epithelial"}
+    return {**handlers, "SearchDatasets": {"data": {"results": [other, newer_version()]}}}
+
+
+@pytest.mark.parametrize("argv", [
+    ["--only", "Tuft Progenitors", "--vs", "Tuft Cells"],
+    ["--on-demand", "only"],
+    ["--where", "tissue=colon"],
+])
+def test_superseded_dataset_fails_fast_for_on_demand_work(capsys, stub, argv):
+    client = stub(superseded(cellset_handlers()))
+    assert cli.main(["degs", TARGET, *argv]) == 1
+    err = capsys.readouterr().err
+    assert "not in CAP's current catalogue" in err
+    assert "https://celltype.info/project/1070/dataset/3548" in err
+    assert "dataset/3546" not in err, "only an exact name match is a replacement"
+    assert {"CreateDatasetSession", "CustomDiff"}.isdisjoint(client.ops())
+
+
+def test_superseded_dataset_narrows_auto_to_precomputed(capsys, stub):
+    client = stub(superseded(base_handlers()))
+    out = run(capsys, ["degs", TARGET])
+    result = json.loads(out.out)
+    assert [m["cell_type"] for m in result["missing"]] == ["Rare Cells"]
+    assert result["fellback"] == []
+    assert result["superseded_by"] == [{
+        "dataset_id": "3548", "url": "https://celltype.info/project/1070/dataset/3548",
+        "created_at": "2026-10-16T00:00:00.000Z"}]
+    assert "CustomDiff" not in client.ops()
+    assert "Falling back to precomputed DE only" in out.err
+
+
+def test_never_mode_skips_the_currency_check(capsys, stub):
+    client = stub(superseded(base_handlers()))
+    run(capsys, ["degs", TARGET, "--only", "Tuft Cells", "--on-demand", "never"])
+    assert "SearchDatasets" not in client.ops()
+
+
+def test_current_dataset_found_by_name_costs_one_search(capsys, stub):
+    client = stub(base_handlers())
+    run(capsys, ["degs", TARGET, "--only", "Tuft Cells"])
+    searches = [v for op, v in client.calls if op == "SearchDatasets"]
+    assert len(searches) == 1
+
+
+def test_currency_check_failure_only_warns(capsys, stub):
+    from conftest import errors
+    stub({**base_handlers(), "SearchDatasets": errors("catalogue down")})
+    out = run(capsys, ["degs", TARGET, "--only", "Tuft Cells"])
+    assert "could not check whether dataset 3400 is current" in out.err
+    assert json.loads(out.out)["n_rows"] == 2

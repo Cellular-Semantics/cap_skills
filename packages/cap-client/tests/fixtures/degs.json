@@ -9,6 +9,7 @@
   "limit": 200,
   "max_pvalue": 0.01,
   "missing": [],
+  "mode": "labelset",
   "n_rows": 2,
   "rows": [
     {
