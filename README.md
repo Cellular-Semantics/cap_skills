@@ -76,6 +76,21 @@ If `.claude/settings.json` already exists, merge the two keys in. `atlas-tools`
 from [atlas-skills](https://github.com/Cellular-Semantics/atlas-skills) installs
 the same way and can sit alongside.
 
+### Installing with cs-plugin
+
+To pin an exact plugin version in a `plugins.toml` instead of calling
+`claude plugin` by hand — handy when a project also uses plugins from
+[atlas-skills](https://github.com/Cellular-Semantics/atlas-skills) or other
+repos — use [cs-plugin](https://github.com/Cellular-Semantics/cs-plugin):
+
+```sh
+uvx cs-plugin add cap-tools
+uvx cs-plugin sync
+```
+
+See cs-plugin's own README for `list`, `versions`, `upgrade`, and pinning an
+older release.
+
 ### Update
 
 Updates are not automatic. To get the latest release, then restart Claude Code:
