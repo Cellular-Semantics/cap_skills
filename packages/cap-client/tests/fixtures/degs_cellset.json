@@ -1,0 +1,46 @@
+{
+  "background": {
+    "cells_file": null,
+    "description": "tissue=colon",
+    "n_cells": 50,
+    "where": [
+      "tissue=colon"
+    ]
+  },
+  "cell_types_done": 1,
+  "cell_types_requested": 1,
+  "compared_to": "tissue=colon",
+  "dataset_id": "3400",
+  "fellback": [],
+  "foreground": {
+    "cells_file": null,
+    "description": "hgca_celltype_v1=Tuft Cells & tissue=colon",
+    "n_cells": 10,
+    "where": [
+      "hgca_celltype_v1=Tuft Cells",
+      "tissue=colon"
+    ]
+  },
+  "labelset": null,
+  "labelset_id": null,
+  "limit": 200,
+  "max_pvalue": 0.01,
+  "missing": [],
+  "mode": "cell-set",
+  "n_removed_from_background": 10,
+  "n_rows": 1,
+  "rows": [
+    {
+      "cell_type": "hgca_celltype_v1=Tuft Cells & tissue=colon",
+      "compared_to": "tissue=colon",
+      "gene": "Slc17a7",
+      "logFC": 4.2,
+      "method": "on-demand",
+      "n_cells": 10,
+      "pValue": 0.001,
+      "score": 30.0
+    }
+  ],
+  "seed": 42,
+  "sort_by": "log_fold_change"
+}

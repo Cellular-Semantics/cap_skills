@@ -174,3 +174,17 @@ def test_request_options_are_passed_through(labelset):
     assert opts["limit"] == 25 and opts["maxPValue"] == 0.05
     assert opts["sortBy"] == "score" and opts["sortOrder"] == "desc"
     assert [v["options"]["randomSeed"] for op, v in client.calls if op == "GeneralDE"] == [7]
+
+
+def test_single_label_labelset_fails_plainly_before_any_call(labelset):
+    # CAP's own answer is a misleading "Cannot return null for non-nullable field".
+    labelset["labels"] = labelset["labels"][:1]
+    client = FakeClient(base_handlers())
+    with pytest.raises(CapError, match="1 label\\(s\\), so there is nothing in this dataset"):
+        fetch_degs(client, "3400", labelset)
+    assert client.calls == []
+
+
+def test_labelset_mode_is_recorded(labelset):
+    r = fetch_degs(FakeClient(base_handlers()), "3400", labelset, only=["Tuft Cells"])
+    assert r["mode"] == "labelset"

@@ -9,4 +9,4 @@ of those rows is what a project pinned to that tag actually runs.
 
 | Plugin | Plugin version | Package | Package tag |
 |---|---|---|---|
-| `cap-tools` | 0.4.1 (main) | `cap-client` | `pkg-cap-client--v0.4.0` |
+| `cap-tools` | 0.5.0 (main) | `cap-client` | `pkg-cap-client--v0.5.0` |

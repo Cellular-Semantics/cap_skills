@@ -128,7 +128,7 @@ registered last. Pinning is reliable where a machine needs one version.
 
 ```sh
 # A function, not a variable: `CAP="uvx …"; $CAP …` does not re-split in zsh.
-cap() { uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.4.0#subdirectory=packages/cap-client" cap "$@"; }
+cap() { uvx --from "git+https://github.com/Cellular-Semantics/cap_skills@pkg-cap-client--v0.5.0#subdirectory=packages/cap-client" cap "$@"; }
 
 cap datasets --consortium "Human Cell Atlas" --format text
 cap labelsets https://celltype.info/project/1030/dataset/3400
